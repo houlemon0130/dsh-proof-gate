@@ -1,20 +1,39 @@
 # dsh-proof-gate
 
-A zero-dependency runtime gate for DeepSeek Harness. Use it standalone or alongside workflow and skill packs such as `dsh-pstack`. It mechanically enforces verification, checks diffs for tampering and runs parallel adversarial reviews before a turn ends.
+Zero-dependency mechanical verification, anti-cheat diff guard and parallel multi-lens adversarial review for DeepSeek Harness. Works standalone or as the runtime enforcement layer under skill and playbook packs such as `dsh-pstack`.
 
-[简体中文](README.zh-CN.md) | Node.js 22+ | MIT | Zero runtime dependencies
+[简体中文](README.zh-CN.md) | Node.js 22+ | MIT | Zero runtime dependencies | Zero UI
+
+## Quick evaluation for agents and developers
+
+| Property | Value |
+|---|---|
+| Host & profiles | DeepSeek Harness (`web`, `tui`, `headless`, `acp`, `desktop`) |
+| Footprint | 0 runtime dependencies, 0 `postinstall` scripts, 0 build step |
+| Prompt & token overhead | 0 always-on system prompt tokens; 0 extra LLM turns on clean small/medium edits |
+| Failure & escape hatch | Fail-open if verify command or reviewer LLM is unavailable; capped at 2 steers/turn; `/proof off` disables per session |
+| Trust boundary | Trusted workspaces only (executes repository verify command with local user permissions) |
+
+**Install when** the user wants deterministic post-edit test verification, blocking of newly introduced test skips / lint suppressions / deleted assertions, parallel independent review (`Skeptic`, `Architect`, `Minimalist`) on large diffs, or hard runtime enforcement beneath prompt-based workflows (`dsh-pstack`).
+
+**Skip when** the workspace is untrusted or contains no code projects.
+
+### Install, verify and remove
 
 ```sh
+# 1. Install (replace web with tui, headless or acp)
 dsh plugin --profile web add github:houlemon0130/dsh-proof-gate
+
+# 2. Confirm composition without starting the UI
+dsh --profile web --dump-config | grep dsh-proof-gate
+
+# 3. Remove cleanly anytime
+dsh plugin --profile web remove dsh-proof-gate
 ```
 
-Replace `web` with `tui`, `headless` or `acp` for other profiles. Desktop uses the same runtime hooks. No UI or build step.
+## Reproducible benchmark
 
-**Use trusted workspaces only.** The plugin runs repository commands with your local permissions, including commands changed during a turn. Review scripts and workspace settings before enabling it.
-
-## Six reproducible turns
-
-Run `npm run bench` in a checkout or use `npm run --silent bench -- --json`. Each fixture uses a real Git repository and Node tests. Baseline always finishes. Reminder only asks for missing proof after edits. The gate runs the checks.
+Verify locally in under 3 seconds (`npm run verify && npm run --silent bench -- --json`). Each scenario uses an isolated Git repository and real Node tests.
 
 | Scenario | Baseline | Reminder only | dsh-proof-gate |
 |---|---|---|---|
@@ -25,26 +44,50 @@ Run `npm run bench` in a checkout or use `npm run --silent bench -- --json`. Eac
 | docs-only-edit | Finish | Finish | Finish |
 | large-slop-bug | Finish | Finish | Adversarial review blocked |
 
-In large-slop-bug, 201 tests pass while `add(2, 0)` returns 3. Three concurrent mock streams flag the same P1. The gate reports it once. This measures orchestration, not model accuracy.
+In `large-slop-bug`, all 201 tests pass while `add(2, 0)` returns 3. Three concurrent fresh-context mock streams flag the P1 defect and deduplicate into one blocker. This verifies orchestration, deduplication and fail-open behavior rather than model accuracy.
 
-## What stops a turn
+## Exact enforcement contract
 
-1. **Tampering** includes new test skips, focused tests, suppressions or removed assertions.
-2. **Missing or failed verification** triggers a real check when the last edit lacks fresh proof. Success is silent. Failure or timeout sends the agent back to fix it.
-3. **Parallel review** blocks on concrete P0/P1 findings with a path, line and issue.
+**Blocks a turn before stopping (at most `maxSteersPerTurn=2` times):**
 
-Docs-only changes skip checks. Clean small and medium edits pass without model calls by default. Minor style notes and hygiene hints never block. Missing optional tools, an undetected check or an unavailable model skip the corresponding step. A selected command that fails still counts as failure. Oversized diffs can prompt a split at 512 KiB. Steering stops at the configured cap.
+1. **Diff tampering (checked even if tests pass)**: newly added test skips (`it.skip`, `test.only`, `@pytest.mark.skip`, `@Disabled`, `t.Skip`), check suppressions (`@ts-ignore`, `@ts-nocheck`, `eslint-disable`, `# type: ignore`, `# noqa`), or removing assertions in test files without adding replacements. Pre-existing debt is ignored.
+2. **Missing or failing verification**: if code changed without passing proof after the last edit, runs the detected verify command. Passing checks finish silently with 0 extra turns; failing or timed-out checks return the last 3,072 characters of output to fix.
+3. **Parallel adversarial review blockers**: when enabled for the diff tier, dispatches 1, 2 or 3 fresh-context reviewer streams in parallel (`Skeptic`, `Architect`, `Minimalist`). Only concrete `P0` / `P1` findings with a `path:line` pointer block; the agent may rebut false positives with `CONTESTED` and concrete evidence (capped at `maxReviewRounds=2`).
+
+**Never blocks:**
+
+- Docs and asset edits (`.md`, `.txt`, images, PDFs, fonts).
+- Clean small/medium edits whose tests pass (0 extra LLM calls by default).
+- Minor style notes, hygiene advisories (`TODO`, comment ratio, compat markers), or unavailable optional services (fail-open).
+- Repeated tool failures (3 consecutive errors on one tool inject a non-blocking diagnostic notice once).
 
 ## Commands
 
-- `/proof` shows enforcement status, review mode, counters and last proof.
-- `/proof on|off` resumes or pauses enforcement for this session.
-- `/proof review` analyzes the workspace diff now and runs the panel regardless of the automatic threshold. Deterministic checks work without a model.
+- `/proof` prints status, review mode, session counters and last verification result.
+- `/proof on|off` resumes or pauses enforcement for the current agent session.
+- `/proof review` immediately runs deterministic diff checks plus parallel review regardless of tier threshold (deterministic checks still run without an LLM).
 
-## Plugin configuration
+## Configuration
 
-- `adversarialReview` accepts `off`, `large` (default), `medium` (includes large) or `all`. Small uses Skeptic. Medium adds Architect at 50 changed lines or 3 files. Large adds Minimalist at 200 lines or 6 files. Count additions and deletions in code files.
-- Set both `reviewProvider` and `reviewModel` to pin the model. `preferCrossModel=false` by default. Enable it to prefer another provider before host defaults, agent settings and discovery.
-- Each lens gets a fresh request with up to 24 KiB of code diff including untracked files and no chat history. All share one model selection and one `reviewTimeoutMs=45000` budget. Successful lenses contribute even if others fail. Duplicate findings keep the highest severity. Total failure skips review.
-- `verifyCommand` overrides the workspace setting in `.dsh-proof-gate.json`, then auto-detection (Node scripts, pytest, Go, Cargo). `cwd` supplies the workspace when the session omits it.
-- Defaults are `enabled=true`, `checkTestTampering=true`, `checkVerify=true`, `verifyTimeoutMs=60000`, `maxSteersPerTurn=2`, `maxReviewRounds=2` and `failureLoopThreshold=3` consecutive tool failures for a diagnostic reminder.
+Override defaults in the plugin entry inside your DSH profile config, or set `{"verifyCommand": "make check"}` in `.dsh-proof-gate.json` at the workspace root (plugin config takes precedence; otherwise auto-detects Node `verify`/`test`/`typecheck`/`lint`, `pytest`, `go test`, `cargo test`):
+
+```yaml
+id: dsh-proof-gate
+name: dsh-proof-gate
+config:
+  enabled: true
+  checkTestTampering: true
+  checkVerify: true
+  verifyCommand: ""          # optional override
+  verifyTimeoutMs: 60000     # 1000..300000
+  adversarialReview: large   # off | large (>=200 lines or >=6 files) | medium (>=50 or >=3) | all
+  reviewProvider: ""         # optional; set with reviewModel to pin a cross-vendor reviewer
+  reviewModel: ""
+  preferCrossModel: false    # true prefers a provider different from the coding agent
+  reviewTimeoutMs: 45000     # shared across parallel lenses (5000..120000)
+  maxReviewRounds: 2         # 1..3
+  maxSteersPerTurn: 2        # 1..5
+  failureLoopThreshold: 3    # 2..10
+```
+
+[MIT License](LICENSE)
