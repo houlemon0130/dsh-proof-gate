@@ -1,0 +1,49 @@
+{
+  "name": "dsh-proof-gate",
+  "version": "0.1.0",
+  "description": "Turn-end verification and test tampering detection for DeepSeek Harness",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "bench",
+    "scripts/audit-sessions.mjs",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "repository": "git+https://github.com/houlemon0130/dsh-proof-gate.git",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "guardrail",
+    "verification",
+    "testing",
+    "harness"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node scripts/contract-check.mjs",
+    "bench": "node bench/run.mjs",
+    "audit": "node scripts/audit-sessions.mjs",
+    "verify": "npm run check && npm test"
+  }
+}
